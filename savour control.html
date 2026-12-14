@@ -285,7 +285,27 @@
       messagingSenderId: "612222765101",
       appId: "1:612222765101:web:6e1076706e59d418cb90a4"
     };
-    const IMGBB_API_KEY = "cd96097465b0faa2dc7cea74dfe9ca1b";
+  function uploadFileViaServer(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = async () => {
+      try {
+        const base64String = reader.result.split(',')[1];
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageBase64: base64String })
+        });
+        const data = await res.json();
+        resolve(data);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    reader.onerror = error => reject(error);
+  });
+}
 
     firebase.initializeApp(firebaseConfig);
     const auth = firebase.auth();
@@ -813,15 +833,7 @@ async function uploadImageToImgBB(itemId) {
   try {
     // إظهار مؤشر بسيط إن الصورة بتترفع
     fileInput.disabled = true;
-
-    const formData = new FormData();
-    formData.append('image', file);
-
-    const res = await fetch(`https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`, {
-      method: 'POST',
-      body: formData
-    });
-    const data = await res.json();
+const data = await uploadFileViaServer(file);
 
     if (data.success) {
       const imageUrl = data.data.display_url;
@@ -849,22 +861,26 @@ const DEFAULT_CATEGORIES = [
   { id: 'tortillabeef', nameAr: 'تورتيلا لحمة', nameEn: 'TORTILLA BEEF', icon: '🌯', banner: 'assets/tortillabeef.jpg' },
   { id: 'additions', nameAr: 'إضافات', nameEn: 'ADDITIONS', icon: '➕', banner: 'assets/additions.jpg' }
 ];
-    function fetchCategories() {
-      db.collection("menu").doc("categoriesData").onSnapshot(doc => {
-        // لو الأقسام فاضية، هيرجع يحمل الأقسام الافتراضية عشان مفيش حاجة تختفي
-        if(doc.exists && doc.data().list && doc.data().list.length > 0) {
-          appCategories = doc.data().list;
-        } else {
-          appCategories = [...DEFAULT_CATEGORIES];
-          db.collection("menu").doc("categoriesData").set({ list: appCategories });
-        }
-        renderCategoriesUI();
-        populateCategoryDropdown();
-        if (typeof populateReorderCategories === 'function') {
-          populateReorderCategories();
-        }
-      });
+let categoriesLoaded = false; // متغير للتأكد إن البيانات اتحملت فعلاً من السيرفر
+
+function fetchCategories() {
+  db.collection("menu").doc("categoriesData").onSnapshot(doc => {
+    if (doc.exists && Array.isArray(doc.data().list) && doc.data().list.length > 0) {
+      appCategories = doc.data().list;
+      categoriesLoaded = true;
+    } else if (!doc.exists && !categoriesLoaded) {
+      // يكتب الافتراضي فقط لو الوثيقة مش موجودة نهائياً لأول مرة
+      appCategories = [...DEFAULT_CATEGORIES];
+      db.collection("menu").doc("categoriesData").set({ list: appCategories });
+      categoriesLoaded = true;
     }
+    renderCategoriesUI();
+    populateCategoryDropdown();
+    if (typeof populateReorderCategories === 'function') {
+      populateReorderCategories();
+    }
+  });
+}
 
     function renderCategoriesUI() {
       const list = document.getElementById('categoriesListUI');
@@ -902,13 +918,17 @@ const DEFAULT_CATEGORIES = [
       renderCategoriesUI();
     }
 
-    function deleteCategory(index) {
-      const catName = appCategories[index].nameAr;
-      if (confirm(`هل أنت متأكد من حذف قسم "${catName}" نهائياً؟\n\n(ملحوظة: لو القسم ده جواه منتجات، المنتجات دي هتختفي من الموقع لحد ما تضيفها من جديد في قسم تاني)`)) {
-        appCategories.splice(index, 1);
-        saveCategories(); 
-      }
-    }
+function deleteCategory(index) {
+  const cat = appCategories[index];
+  const hasItems = allMenuItems.some(item => item.category === cat.id);
+  if (hasItems) {
+    return alert(`⛔ لا يمكن حذف قسم "${cat.nameAr}" لوجود منتجات بداخله! احذف المنتجات أو انقلها أولاً.`);
+  }
+  if (confirm(`هل أنت متأكد من حذف قسم "${cat.nameAr}"؟`)) {
+    appCategories.splice(index, 1);
+    saveCategories();
+  }
+}
 
     function saveInputsToMemory() {
       appCategories.forEach((cat, index) => {
@@ -922,16 +942,19 @@ const DEFAULT_CATEGORIES = [
       });
     }
 
-    function saveCategories() {
-      saveInputsToMemory();
-      db.collection("menu").doc("categoriesData").set({ list: appCategories })
-        .then(() => {
-           alert("✅ تم حفظ الأقسام والترتيب بنجاح!");
-           populateCategoryDropdown();
-           if(typeof populateReorderCategories === 'function') populateReorderCategories();
-        })
-        .catch(err => alert("❌ حدث خطأ: " + err.message));
-    }
+function saveCategories() {
+  if (!categoriesLoaded || appCategories.length === 0) {
+    return alert("⚠️ انتظر ثواني حتى يتم تحميل الأقسام من السيرفر قبل الحفظ!");
+  }
+  saveInputsToMemory();
+  db.collection("menu").doc("categoriesData").set({ list: appCategories })
+    .then(() => {
+       alert("✅ تم حفظ الأقسام والترتيب بنجاح!");
+       populateCategoryDropdown();
+       if(typeof populateReorderCategories === 'function') populateReorderCategories();
+    })
+    .catch(err => alert("❌ حدث خطأ: " + err.message));
+}
 
     function addNewCategory() {
       const nameAr = document.getElementById('newCatNameAr').value.trim();
@@ -1064,10 +1087,7 @@ function updateExistingItem(itemId, hasSizes) {
 
       let imageUrl = '';
       if(imageFile) {
-        const formData = new FormData(); 
-        formData.append('image', imageFile);
-        const res = await fetch(`https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`, { method:'POST', body:formData });
-        const data = await res.json();
+        const data = await uploadFileViaServer(imageFile);
         if(data.success) imageUrl = data.data.display_url;
       }
 
